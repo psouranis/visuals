@@ -1,0 +1,62 @@
+---
+title: Install
+sidebar_label: Install
+---
+
+import RepoLink from '@site/src/components/RepoLink';
+
+# Install
+
+The repository is <RepoLink /> and the checkout on this workstation is
+`~/projects/visuals`.
+
+## Requirements
+
+- Python 3.10 or newer
+- Chromium, `chromium-browser` or `google-chrome`
+- JetBrains Mono installed locally
+
+`visuals_kit` uses only the Python standard library; Chromium does the final
+PNG rendering.
+
+## Install the command
+
+From the repository:
+
+```bash
+cd ~/projects/visuals
+./install.sh
+```
+
+This writes `~/.local/bin/visuals`, a small wrapper that runs
+`~/projects/visuals/bin/visuals`. The wrapper points at the checkout, so
+pulling a new version of the repo updates the command without reinstalling.
+
+```bash
+./install.sh --dir ~/bin          # install the wrapper somewhere else
+./install.sh --uninstall          # remove the wrapper
+VISUALS_INSTALL_DIR=~/bin ./install.sh
+```
+
+The installer is idempotent and backs up an existing non-wrapper file as
+`visuals.before-visuals-install`.
+
+## Workstation playbook
+
+The workstation Ansible repository has a `visuals` role, enabled with
+`features.visuals: true`. It clones this repository to `~/projects/visuals`
+when missing and runs `install.sh`. To run only that role:
+
+```bash
+cd ~/projects/workstation
+workstation only TAGS=visuals
+```
+
+## Verify
+
+```bash
+visuals --help
+visuals examples
+```
+
+`visuals examples` prints the paths of the bundled runnable scripts.

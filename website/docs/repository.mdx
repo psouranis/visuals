@@ -1,0 +1,66 @@
+---
+title: Repository and docs
+sidebar_label: Repository and docs
+---
+
+import DeployDocs from '@site/src/components/DeployDocs';
+import RepoLink from '@site/src/components/RepoLink';
+
+# Repository and docs
+
+Repository: <RepoLink />
+
+## Layout
+
+```text
+bin/visuals              command entry point
+visuals_kit/             Python library and styles.css
+examples/                runnable example figure scripts
+website/                 Docusaurus documentation site
+scripts/publish-pages    build and push the Gitea Pages branch
+install.sh               install ~/.local/bin/visuals
+pyproject.toml           Python package metadata
+README.md                public library overview
+```
+
+## Install and update
+
+```bash
+cd ~/projects/visuals
+./install.sh
+```
+
+The installer writes `~/.local/bin/visuals`, which runs `bin/visuals` in this
+checkout. Pull the repo to update. To remove the command:
+
+```bash
+./install.sh --uninstall
+```
+
+## Build the docs
+
+The documentation is a Docusaurus site in `website/`. Node 20 or newer is
+required.
+
+```bash
+cd website
+npm install       # first time
+npm run build
+npm run serve     # preview locally
+```
+
+The production build is written to `website/build/`.
+
+## Publish docs
+
+<DeployDocs />
+
+## Docs source
+
+Docusaurus files live in:
+
+- `website/docs/`: Markdown documentation pages
+- `website/src/pages/index.js`: landing page
+- `website/src/css/custom.css`: CV palette theme overrides
+- `website/static/img/`: screenshots and logo
+- `website/docusaurus.config.js`, `website/sidebars.js`: site configuration

@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Build the Docusaurus docs and publish website/build to the Gitea Pages branch.
+
+The server's Gitea Pages service serves every lab repository's `pages` branch
+at /<repo>/. This builds the Docusaurus site in website/ and writes its build/
+output as a single orphan commit on `pages` of the remote without touching
+local branches or the working tree.
+
+    ./scripts/publish-pages
+    PAGES_REMOTE=origin ./scripts/publish-pages
+"""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+WEBSITE = REPO / "website"
+SITE = WEBSITE / "build"
+REMOTE = os.environ.get("PAGES_REMOTE", "origin")
+PAGES_BRANCH = "pages"
+
+
+def git(*args: str, env: dict[str, str] | None = None, cwd: Path | None = None,
+        capture: bool = False, check: bool = True) -> subprocess.CompletedProcess[str]:
+    result = subprocess.run(
+        ["git", *args],
+        cwd=cwd or REPO,
+        env=env,
+        text=True,
+        capture_output=capture,
+    )
+    if check and result.returncode:
+        detail = (result.stderr or result.stdout or "").strip().splitlines()
+        sys.exit(f"publish-pages: git {' '.join(args)}: {detail[-1] if detail else result.returncode}")
+    return result
+
+
+def build_docs() -> None:
+    if not (WEBSITE / "package.json").is_file():
+        sys.exit("publish-pages: website/package.json is missing")
+    if not (WEBSITE / "node_modules").is_dir():
+        sys.exit("publish-pages: run `npm install` in website/ first")
+    result = subprocess.run(["npm", "run", "build"], cwd=WEBSITE)
+    if result.returncode != 0:
+        sys.exit("publish-pages: Docusaurus build failed")
+    if not (SITE / "index.html").is_file():
+        sys.exit("publish-pages: website/build/index.html is missing after build")
+
+
+def main() -> None:
+    if git("remote", "get-url", REMOTE, capture=True, check=False).returncode:
+        sys.exit(f"publish-pages: no `{REMOTE}` remote")
+    build_docs()
+    with tempfile.TemporaryDirectory(prefix="publish-pages-") as tmp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"))
+        base = ["--git-dir", str(REPO / ".git"), "--work-tree", str(SITE)]
+        git(*base, "add", "-A", "-f", "--", ".", cwd=SITE, env=env)
+        tree = git(*base, "write-tree", env=env, capture=True).stdout.strip()
+        commit = git(
+            *base, "commit-tree", tree, "-m", "Publish visuals docs",
+            env=env, capture=True,
+        ).stdout.strip()
+    git("push", "--force", REMOTE, f"{commit}:refs/heads/{PAGES_BRANCH}")
+    print(f"publish-pages: published {SITE} to {REMOTE} {PAGES_BRANCH} ({commit[:12]})")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Render the generated website images from local HTML templates.
+
+The templates live in ~/.config/visuals/imagegen (plain HTML + CSS, with a
+little inline JS for the Gaussian process plots and benchmark charts). Each
+template is rendered to a PNG with headless Chromium.
+
+Usage:
+  visuals                         # render everything into the site's assets/post_images
+  visuals --also-vault            # also copy into ~/Notes/_assets/post_images
+  visuals --only covers           # render a subset (substring match)
+  visuals --list                  # show templates and output paths
+  visuals run SCRIPT.py [args...] # run a Python script with visuals_kit importable
+  visuals examples [DIR]          # list or copy the example scripts
+
+Run from the website repo to default to its assets/post_images; elsewhere the
+default is ~/projects/psouranis.private.page/assets/post_images.
+
+The reusable figure library is visuals_kit/ in this repository (see README.md
+and examples/). Requirements: Chromium (chromium, chromium-browser or
+google-chrome) and the JetBrains Mono font installed locally.
+"""
+
+import argparse
+import os
+import runpy
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+SITE_REPO = Path.home() / "projects" / "psouranis.private.page"
+
+# template file, output path relative to assets/post_images, width, height
+IMAGES = [
+    ("cover-tail-call.html", "covers/tail-call.png", 1440, 810),
+    ("cover-getitem.html", "covers/getitem.png", 1440, 810),
+    ("cover-metaclasses.html", "covers/metaclasses.png", 1440, 810),
+    ("cover-numpy.html", "covers/numpy.png", 1440, 810),
+    ("cover-pruning.html", "covers/pruning.png", 1440, 810),
+    ("tco-stack-frames.html", "tech/tco-stack-frames.png", 1200, 500),
+    ("tco-space-complexity.html", "tech/tco-space-complexity.png", 900, 440),
+    ("metaclass-roles.html", "tech/metaclass-roles.png", 1200, 520),
+    ("instance-creation-flow.html", "tech/instance-creation-flow.png", 1100, 340),
+    ("dense-vs-pruned.html", "tech/dense-vs-pruned.png", 1100, 400),
+    ("structured-vs-unstructured.html", "tech/structured-vs-unstructured.png", 1200, 460),
+    ("iterative-pruning-loop.html", "tech/iterative-pruning-loop.png", 1000, 350),
+    ("numpy-benchmark.html", "tech/numpy-benchmark.png", 1200, 600),
+    ("l1-unstructured-flow.html", "tech/l1-unstructured-flow.png", 1200, 460),
+    ("l1-structured-dim0.html", "tech/l1-structured-dim0.png", 1100, 460),
+    ("l1-structured-dim1.html", "tech/l1-structured-dim1.png", 1100, 460),
+    ("pruning-methods-results.html", "tech/pruning-methods-results.png", 1200, 560),
+    ("pruning-weight-distributions.html", "tech/pruning-weight-distributions.png", 1200, 420),
+    ("pruning-sensitivity.html", "tech/pruning-sensitivity.png", 1200, 560),
+    ("pruning-recovery.html", "tech/pruning-recovery.png", 900, 460),
+    ("maths-bo-gp.html", "maths/bo-gp.png", 1200, 600),
+    ("maths-bo-iterations.html", "maths/bo-iterations.png", 1200, 980),
+    ("maths-softmax-benchmark.html", "maths/softmax-benchmark.png", 1200, 720),
+    ("maths-softmax-tree.html", "maths/softmax-tree.png", 1000, 620),
+    ("maths-softmax-reduction.html", "maths/softmax-reduction.png", 1200, 620),
+]
+
+
+def find_browser(override=None):
+    candidates = [override] if override else ["chromium", "chromium-browser", "google-chrome"]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        path = shutil.which(candidate) if os.sep not in candidate else candidate
+        if path and os.path.exists(path):
+            return path
+    raise SystemExit(
+        "No Chromium browser found. Install chromium or pass --browser /path/to/chromium."
+    )
+
+
+def visual_roots():
+    """Directories that may hold the repository or legacy copied data."""
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    roots = []
+    if os.environ.get("VISUALS_DIR"):
+        roots.append(Path(os.environ["VISUALS_DIR"]).expanduser())
+    # Repository checkout: bin/visuals -> repository root.
+    roots.append(Path(__file__).resolve().parent.parent)
+    roots.append(config_home / "visuals")
+    return roots
+
+
+def find_templates_dir(override=None):
+    candidates = []
+    if override:
+        candidates.append(Path(override).expanduser())
+    if os.environ.get("VISUALS_TEMPLATES"):
+        candidates.append(Path(os.environ["VISUALS_TEMPLATES"]).expanduser())
+    candidates += [root / "imagegen" for root in visual_roots()]
+    for candidate in candidates:
+        if (candidate / "base.css").is_file():
+            return candidate
+    raise SystemExit(
+        "visuals: templates not found (looked in ~/.config/visuals/imagegen/); "
+        "pass --templates DIR"
+    )
+
+
+def find_kit_dir():
+    for root in visual_roots():
+        for candidate in (root, root / "kit"):
+            if (candidate / "visuals_kit" / "__init__.py").is_file():
+                return candidate
+    raise SystemExit("visuals: visuals_kit not found; reinstall the visuals repo")
+
+
+def find_examples_dir():
+    for root in visual_roots():
+        candidate = root / "examples"
+        if candidate.is_dir():
+            return candidate
+    raise SystemExit("visuals: examples not found; reinstall the visuals repo")
+
+
+def default_out_dir():
+    if os.environ.get("VISUALS_OUT"):
+        return Path(os.environ["VISUALS_OUT"]).expanduser()
+    cwd = Path.cwd()
+    for directory in (cwd, *cwd.parents):
+        if (directory / "_config.yml").is_file() and (directory / "assets" / "post_images").is_dir():
+            return directory / "assets" / "post_images"
+    return SITE_REPO / "assets" / "post_images"
+
+
+def render(browser, templates_dir, template, out_path, width, height):
+    source = templates_dir / template
+    if not source.is_file():
+        raise SystemExit(f"Template not found: {source}")
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        browser,
+        "--headless=new",
+        "--no-sandbox",
+        "--disable-gpu",
+        "--hide-scrollbars",
+        "--force-device-scale-factor=1",
+        f"--window-size={width},{height}",
+        "--virtual-time-budget=2500",
+        f"--screenshot={out_path}",
+        source.as_uri(),
+    ]
+    proc = subprocess.run(cmd, text=True, capture_output=True)
+    if proc.returncode != 0 or not out_path.is_file():
+        detail = (proc.stderr or proc.stdout).strip().splitlines()
+        raise SystemExit(
+            f"Failed to render {template} -> {out_path}\n" + "\n".join(detail[-5:])
+        )
+
+
+def run_script(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print("Usage: visuals run SCRIPT.py [args...]")
+        return 0 if argv else 2
+    script = Path(argv[0]).expanduser()
+    if not script.is_file():
+        raise SystemExit(f"visuals run: script not found: {script}")
+    script = script.resolve()
+    kit_dir = str(find_kit_dir())
+    sys.path.insert(0, kit_dir)
+    sys.path.insert(0, str(script.parent))
+    sys.argv = [str(script), *argv[1:]]
+    runpy.run_path(str(script), run_name="__main__")
+    return 0
+
+
+def run_examples(argv):
+    if argv and argv[0] in ("-h", "--help"):
+        print("Usage: visuals examples [DEST-DIR]")
+        return 0
+    examples = find_examples_dir()
+    scripts = sorted(examples.glob("*.py"))
+    if not argv:
+        for script in scripts:
+            print(script)
+        return 0
+    dest = Path(argv[0]).expanduser().resolve()
+    dest.mkdir(parents=True, exist_ok=True)
+    for script in scripts:
+        shutil.copy2(script, dest / script.name)
+        print(f"copied {script.name} -> {dest / script.name}")
+    return 0
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "run":
+        return run_script(sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] == "examples":
+        return run_examples(sys.argv[2:])
+    parser = argparse.ArgumentParser(
+        description="Render the site's generated images.",
+        epilog="Other commands: visuals run SCRIPT.py [args...]; visuals examples [DIR]",
+    )
+    parser.add_argument(
+        "--out",
+        help="output directory (default: site assets/post_images)",
+    )
+    parser.add_argument(
+        "--templates",
+        help="template directory (default: ~/.config/visuals/imagegen)",
+    )
+    parser.add_argument(
+        "--also-vault",
+        action="store_true",
+        help="also copy output into the Obsidian vault's _assets/post_images directory",
+    )
+    parser.add_argument(
+        "--vault",
+        default=os.environ.get("SITE_VAULT", "~/Notes"),
+        help="Obsidian vault root (default: ~/Notes or $SITE_VAULT)",
+    )
+    parser.add_argument(
+        "--only",
+        help="only render templates whose output path contains this substring",
+    )
+    parser.add_argument("--list", action="store_true", help="list templates and outputs")
+    parser.add_argument("--browser", help="path to a Chromium/Chrome binary")
+    args = parser.parse_args()
+
+    selected = [
+        item for item in IMAGES if not args.only or args.only in item[1]
+    ]
+    if not selected:
+        raise SystemExit(f"No images match --only {args.only!r}")
+
+    if args.list:
+        for template, rel, width, height in selected:
+            print(f"{template:34} -> {rel} ({width}x{height})")
+        return 0
+
+    browser = find_browser(args.browser)
+    templates_dir = find_templates_dir(args.templates)
+    out_dir = Path(args.out).expanduser().resolve() if args.out else default_out_dir().resolve()
+    vault_dir = (
+        Path(args.vault).expanduser().resolve() / "_assets" / "post_images"
+        if args.also_vault
+        else None
+    )
+
+    for template, rel, width, height in selected:
+        out_path = out_dir / rel
+        render(browser, templates_dir, template, out_path, width, height)
+        print(f"rendered {rel} ({width}x{height})")
+        if vault_dir is not None:
+            vault_path = vault_dir / rel
+            vault_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(out_path, vault_path)
+            print(f"  copied to {vault_path}")
+
+    print(f"done: {len(selected)} image(s)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
